@@ -1175,31 +1175,49 @@ $('lookExport').onclick=()=>{let csv='data,horario,p1,p2,p3,p4,p5\n'+lookAll().m
 $('lookReset').onclick=()=>{if(confirm('Apagar somente os resultados LOOK adicionados neste navegador? Os resultados publicados em JSON e os resultados iniciais de 01/10 permanecem.')){localStorage.removeItem(lookKey);renderLook();renderLookRadar();if(labIsVisible())renderLabCurrent();renderVisual();renderHistorySummary();$('lookMessage').textContent='Dados adicionados apagados.'}};
 renderLook();
 async function loadPublicLookHistory(){
- try{
-  const response=await fetch('data/look/results.json?ts='+Date.now(),{cache:'no-store'});
-  if(!response.ok)throw new Error('HTTP '+response.status);
-  const data=await response.json();
-  if(!Array.isArray(data))throw new Error('O JSON precisa conter uma lista de extrações');
-  // Preserva a hora real da fonte (07:20, 19:20 etc.) para evitar
-  // misturar 18:20 e 19:20, inclusive quando ocorrem no mesmo dia.
-  const normalizeLookRow=r=>{
-   if(!r || typeof r!=='object')return r;
-   const raw=String(r.time||'').trim();
-   const match=/^(07|09|11|14|16|18|19|21|23):(00|20)$/.exec(raw);
-   if(!match)return r;
-   return {...r,time:raw,horario_real:r.horario_real||raw};
-  };
-  let valid=data.map(normalizeLookRow).filter(lookValid);
-  // Cada horário real possui sua própria chave; não descartar 19:20.
-  const keys=new Set();
-  lookPublic=valid.filter(r=>{const key=r.date+'|'+lookActualTime(r);if(keys.has(key))return false;keys.add(key);return true});
+ const sources=[
+  {label:'Servidor do site',url:'data/look/results.json'},
+  {label:'GitHub (arquivo público)',url:'https://raw.githubusercontent.com/alailsonn/O-bicho-certo/main/data/look/results.json'},
+  {label:'Espelho do GitHub',url:'https://cdn.jsdelivr.net/gh/alailsonn/O-bicho-certo@main/data/look/results.json'}
+ ];
+ const current=lookPublic.length;
+ let best=null,errors=[];
+ for(const source of sources){
+  try{
+   const u=source.url+(source.url.includes('?')?'&':'?')+'ts='+Date.now();
+   const response=await fetch(u,{cache:'no-store'});
+   if(!response.ok)throw Error('HTTP '+response.status);
+   const data=await response.json();
+   if(!Array.isArray(data))throw Error('Formato não é lista de resultados');
+   const normalized=data.map(r=>{
+    if(!r||typeof r!=='object')return r;
+    const t=String(r.time||'').trim();
+    return {...r,time:t,horario_real:r.horario_real||t};
+   }).filter(lookValid);
+   const byKey=new Map();
+   normalized.forEach(r=>byKey.set(r.date+'|'+lookActualTime(r),r));
+   const records=[...byKey.values()];
+   if(!best||records.length>best.records.length)best={records,label:source.label,raw:data.length};
+   // Priorize uma cópia completa; se a do Render tiver menos que o histórico local,
+   // experimente também as outras fontes, sem apagar dados persistidos do usuário.
+   if(records.length>=Math.max(100,lookAll().length))break;
+  }catch(e){errors.push(source.label+': '+e.message)}
+ }
+ if(best&&best.records.length){
+  if(best.records.length>=current)lookPublic=best.records;
   if(typeof liveUpdate==='function')liveUpdate();
   renderLook();renderLookRadar();if(labIsVisible())renderLabCurrent();renderVisual();renderHistorySummary();
-  $('lookMessage').textContent=lookPublic.length+' extrações LOOK carregadas do JSON publicado ('+(data.length-lookPublic.length)+' inválidas ou duplicadas).';
-  renderVisual();renderHistorySummary();
- }catch(err){
-  $('lookMessage').textContent='Não foi possível carregar o JSON da LOOK. O histórico local permanece disponível; confira a origem dos dados.';renderHistorySummary();
+  const msg='Banco sincronizado: '+lookAll().length+' extrações combinadas ('+lookPublic.length+' registros públicos, fonte: '+best.label+').';
+  const lookMsg=document.getElementById('lookMessage');if(lookMsg)lookMsg.textContent=msg;
+  window.dispatchEvent(new CustomEvent('obicho:history-updated',{detail:{total:lookAll().length,public:lookPublic.length,source:best.label}}));
+  if(typeof window.renderTeste40==='function')window.renderTeste40();
+  if(typeof window.renderTeste36==='function')window.renderTeste36();
+  return {ok:true,total:lookAll().length,public:lookPublic.length,source:best.label};
  }
+ const msg='Não foi possível sincronizar o JSON ('+errors.join('; ')+'). Os '+lookAll().length+' registros locais foram preservados.';
+ const lookMsg=document.getElementById('lookMessage');if(lookMsg)lookMsg.textContent=msg;
+ window.dispatchEvent(new CustomEvent('obicho:history-error',{detail:{message:msg}}));
+ return {ok:false,message:msg};
 }
 loadPublicLookHistory();
 setInterval(loadPublicLookHistory,15*60*1000);
@@ -4193,6 +4211,95 @@ const closed=x.filter(z=>typeof z.actual==='number'),hits=closed.filter(z=>z.hit
 by('t36LiveTable').innerHTML='<table><thead><tr><th>Origem</th><th>Top 5 salvo</th><th>1º seguinte</th><th>Resultado</th></tr></thead><tbody>'+x.slice(-15).reverse().map(z=>'<tr><td>'+z.date+' '+z.time+' · '+z.first+'</td><td>'+z.groups.map(g=>'G'+String(g).padStart(2,'0')).join(' ')+'</td><td>'+(z.target||'Pendente')+'</td><td>'+(z.actual===null?'Pendente':typeof z.actual!=='number'?'Sem sequência':z.hit?'Acerto':'Erro')+'</td></tr>').join('')+'</tbody></table>'}catch(e){by('t36LiveInfo').textContent='Erro no registro local: '+e.message}}
 by('t36LiveRefresh').addEventListener('click',redraw);by('t36LiveCSV').addEventListener('click',()=>{const x=saved();if(!x.length)return;const csv=['data;hora;primeiro;grupos;grupo_real;acerto;alvo;criado',...x.map(z=>[z.date,z.time,z.first,z.groups.join(' '),z.actual??'',z.hit??'',z.target??'',z.created??''].map(v=>'"'+String(v).replace(/"/g,'""')+'"').join(';'))].join('\r\n'),url=URL.createObjectURL(new Blob(['\ufeff'+csv],{type:'text/csv;charset=utf-8'})),a=document.createElement('a');a.href=url;a.download='consenso_prospectivo_local.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)});
 document.querySelector('[data-tab="teste36"]')?.addEventListener('click',redraw);redraw();
+})();
+</script>
+<script>
+/* Teste 40.2: auditoria independente do lider, dezena e grupo. */
+(function(){
+'use strict';
+const el=id=>document.getElementById(id);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const pct=(x,n)=>n?(100*x/n).toFixed(1).replace('.',',')+'%':'—';
+const group=t=>{const n=Number(t);return n===0?25:Math.ceil(n/4)};
+const pad=n=>String(n).padStart(2,'0');
+const box=document.createElement('div');box.className='mdez-test-return';box.style.marginTop='16px';
+box.innerHTML=`<h3>🔎 Teste 40.2 — Da liderança ao algarismo, dezena e grupo</h3>
+<p class="hint">Três alvos diferentes, medidos após a extração de origem. Um algarismo aparecer não é a mesma coisa que uma dezena ou bicho acertar. Todas as referências são ajustadas à quantidade de dezenas ou grupos selecionados.</p>
+<div class="mdez-test-controls"><button type="button" class="primary" id="t402Sync">↻ Sincronizar banco completo</button>
+<label>Histórico <select id="t402Period"><option value="all">Todas as origens</option><option value="100">Últimas 100</option><option value="50">Últimas 50</option></select></label>
+<button type="button" id="t402Run">Recalcular comparativo</button><button type="button" id="t402CSV">Exportar auditoria CSV</button></div>
+<p id="t402Status" class="hint">Aguardando conferência da base.</p><div class="mdez-stats" id="t402Stats"></div>
+<p class="hint">Formação de dezenas: líder da origem combinado, em ambas as ordens, com cada algarismo distinto presente nas cinco milhares de origem. Por exemplo, líder 7 e algarismos 3 e 4 geram 73, 37, 74 e 47. Repetições são removidas. É uma hipótese experimental, não uma previsão.</p>
+<div id="t402Comparison" class="mdez-ret-table"></div>
+<h3>Últimas origens e acertos/erros</h3><div id="t402Audit" class="mdez-ret-table"></div>
+<p class="hint">Referências em sorteios independentes e equiprováveis: líder no 1º prêmio = 1−0,9⁴; K dezenas distintas entre 1º e 5º = 1−(1−K/100)⁵; G grupos no 1º = G/25. Uma origem pode acertar em mais de uma categoria, mas cada categoria soma no máximo um acerto por origem. Resultados locais sem sincronização não representam o histórico completo.</p>`;
+const target=el('teste40');if(target)target.appendChild(box);
+function table(head,data){return '<div style="overflow-x:auto"><table><thead><tr>'+head.map(h=>'<th>'+esc(h)+'</th>').join('')+'</tr></thead><tbody>'+data.map(r=>'<tr>'+r.map(x=>'<td>'+esc(x)+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>'}
+function records(){
+ if(typeof lookAll!=='function')return [];
+ const src=lookAll().filter(r=>r&&Array.isArray(r.p)&&r.p.length>=5&&(!('lookValid' in window)||lookValid(r)))
+  .map(r=>({date:r.date,time:typeof lookActualTime==='function'?lookActualTime(r):r.time,p:r.p.slice(0,5).map(z=>String(z).padStart(4,'0'))}));
+ const map=new Map();src.forEach(r=>map.set(r.date+'|'+r.time,r));
+ return [...map.values()].sort((a,b)=>(a.date+' '+a.time).localeCompare(b.date+' '+b.time));
+}
+let audit=[];
+function run(){
+ try{
+  if(!target)return;
+  const all=records(),period=el('t402Period').value;
+  const start=period==='all'?0:Math.max(0,all.length-Number(period));
+  audit=[];let skipped=0;
+  for(let i=start;i+1<all.length;i++){
+   const origin=all[i],next=all[i+1];
+   if(typeof r22PairType!=='function'||!r22PairType(origin,next)){skipped++;continue}
+   const count=Array(10).fill(0);origin.p.forEach(m=>[...m].forEach(ch=>count[Number(ch)]++));
+   const maximum=Math.max(...count),leaders=count.flatMap((v,d)=>v===maximum?[d]:[]),leader=leaders[0];
+   const digits=new Set(origin.p.join('').split(''));
+   const tens=new Set();
+   for(const c of digits){tens.add(String(leader)+c);tens.add(c+String(leader))}
+   const groups=new Set([...tens].map(group));
+   const nextTens=next.p.map(x=>x.slice(-2));
+   const hitDigit=next.p[0].includes(String(leader));
+   const hitTens=nextTens.some(t=>tens.has(t));
+   const hitGroup=groups.has(group(nextTens[0]));
+   const refDigit=1-Math.pow(.9,4);
+   const refTens=1-Math.pow(1-tens.size/100,5);
+   const refGroup=groups.size/25;
+   audit.push({origin:origin.date+' '+origin.time,originFirst:origin.p[0],target:next.date+' '+next.time,targetFirst:next.p[0],leader,max:maximum,ties:leaders.length,selectedTens:[...tens].sort(),selectedGroups:[...groups].sort((a,b)=>a-b),hitDigit,hitTens,hitGroup,refDigit,refTens,refGroup});
+  }
+  const n=audit.length;
+  const specs=[['Algarismo líder no próximo 1º','hitDigit','refDigit'],['Dezena derivada entre 1º e 5º','hitTens','refTens'],['Grupo derivado no próximo 1º','hitGroup','refGroup']];
+  el('t402Status').textContent='Banco combinado: '+all.length+' extrações · '+n+' transições comparadas · '+skipped+' ignoradas (não consecutivas). A origem é calculada antes do alvo. O banco público pode ter mais registros que o histórico carregado neste navegador.';
+  el('t402Stats').innerHTML=[['Registros combinados',all.length],['Avaliações',n],['Última origem',all.length?all.at(-1).date+' '+all.at(-1).time:'—']].map(([k,v])=>'<div class="mdez-stat"><small>'+esc(k)+'</small><strong>'+esc(v)+'</strong></div>').join('');
+  el('t402Comparison').innerHTML=table(['Critério','Acertos / avaliados','Taxa observada','Esperado pelo acaso','Diferença'],specs.map(([label,hitKey,refKey])=>{
+    const hits=audit.filter(r=>r[hitKey]).length,expected=audit.reduce((s,r)=>s+r[refKey],0);
+    return [label,hits+' / '+n,pct(hits,n),pct(expected,n),n?((hits-expected)*100/n).toFixed(1).replace('.',',')+' p.p.':'—'];
+  }));
+  el('t402Audit').innerHTML=table(['Origem → alvo','Líder','Dezenas / grupos cobertos','Algarismo','Dezena (1º–5º)','Grupo (1º)'],audit.slice(-15).reverse().map(r=>[
+   r.origin+' '+r.originFirst+' → '+r.target+' '+r.targetFirst,
+   r.leader+' ('+r.max+' vezes'+(r.ties>1?', empate':'')+')',
+   r.selectedTens.length+' dezenas / '+r.selectedGroups.length+' grupos',
+   r.hitDigit?'ACERTO':'ERRO',r.hitTens?'ACERTO':'ERRO',r.hitGroup?'ACERTO':'ERRO'
+  ]));
+ }catch(e){el('t402Status').textContent='Erro no Teste 40.2: '+e.message;console.error(e)}
+}
+function exportCsv(){
+ if(!audit.length)return;
+ const keys=['origin','originFirst','target','targetFirst','leader','max','ties','selectedTens','selectedGroups','hitDigit','hitTens','hitGroup','refDigit','refTens','refGroup'];
+ const lines=[keys.join(';'),...audit.map(r=>keys.map(k=>'"'+String(Array.isArray(r[k])?r[k].join(' '):r[k]??'').replace(/"/g,'""')+'"').join(';'))];
+ const blob=new Blob(['\ufeff'+lines.join('\r\n')],{type:'text/csv;charset=utf-8'});
+ const u=URL.createObjectURL(blob),a=document.createElement('a');a.href=u;a.download='teste40_2_lider_dezena_grupo.csv';a.click();setTimeout(()=>URL.revokeObjectURL(u),1000);
+}
+el('t402Run')?.addEventListener('click',run);el('t402Period')?.addEventListener('change',run);el('t402CSV')?.addEventListener('click',exportCsv);
+el('t402Sync')?.addEventListener('click',async()=>{
+ const btn=el('t402Sync');btn.disabled=true;el('t402Status').textContent='Conferindo fontes do banco...';
+ try{const state=await loadPublicLookHistory();if(!state.ok)el('t402Status').textContent=state.message;else run()}
+ catch(e){el('t402Status').textContent='Falha ao sincronizar: '+e.message}
+ finally{btn.disabled=false}
+});
+window.addEventListener('obicho:history-updated',run);
+document.querySelector('nav [data-tab="teste40"]')?.addEventListener('click',run);
+setTimeout(run,0);
 })();
 </script>
 </body></html>
